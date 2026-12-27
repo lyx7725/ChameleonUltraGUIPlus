@@ -48,6 +48,18 @@ abstract class AbstractSerial {
 
   bool isManualConnectionSupported();
 
+  /// Whether this connector uses Bluetooth LE on the current platform.
+  bool get supportsBle => false;
+
+  /// Whether this connector can also discover/connect Chameleon over USB.
+  bool get supportsUsb => true;
+
+  /// Whether the platform Bluetooth adapter is currently powered off.
+  bool get isBluetoothOff => false;
+
+  /// Prompts the user or opens system settings to turn Bluetooth on.
+  Future<bool> requestEnableBluetooth() async => false;
+
   Future<bool> connectSpecificDevice(dynamic devicePort);
 
   Future<List<Chameleon>> availableChameleons(bool onlyDFU);

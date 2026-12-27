@@ -9,6 +9,7 @@ import 'package:usb_serial/usb_serial.dart';
 class MobileSerial extends AbstractSerial {
   Map<String, UsbDevice> deviceMap = {};
   UsbPort? port;
+  StreamSubscription<UsbEvent>? _usbEventSubscription;
 
   MobileSerial({required super.log});
 
@@ -20,6 +21,8 @@ class MobileSerial extends AbstractSerial {
   @override
   Future<bool> performDisconnect() async {
     final hadState = hasConnectionState || port != null;
+    await _usbEventSubscription?.cancel();
+    _usbEventSubscription = null;
     resetConnectionState();
     if (port != null) {
       port?.close();
@@ -128,9 +131,10 @@ class MobileSerial extends AbstractSerial {
         await performDisconnect();
       });
 
-      UsbSerial.usbEventStream!.listen((event) async {
+      await _usbEventSubscription?.cancel();
+      _usbEventSubscription = UsbSerial.usbEventStream?.listen((event) async {
         if (event.event == "android.hardware.usb.action.USB_DEVICE_DETACHED" &&
-            event.device!.deviceName == devicePort) {
+            event.device?.deviceName == devicePort) {
           log.w("Chameleon disconnected from USB");
           await performDisconnect();
         }

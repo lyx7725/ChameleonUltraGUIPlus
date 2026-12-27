@@ -31,10 +31,25 @@ class AndroidSerial extends AbstractSerial {
   }
 
   @override
+  bool get supportsBle => true;
+
+  @override
+  bool get supportsUsb => true;
+
+  @override
+  bool get isBluetoothOff => bleSerial.isBluetoothOff;
+
+  @override
+  Future<bool> requestEnableBluetooth() => bleSerial.requestEnableBluetooth();
+
+  @override
   Future<List<Chameleon>> availableChameleons(bool onlyDFU) async {
     List<Chameleon> output = [];
 
     output.addAll(await mobileSerial.availableChameleons(onlyDFU));
+    if (bleSerial.isBluetoothOff) {
+      return output;
+    }
     hasAllPermissions = await checkPermissions();
     if (hasAllPermissions) {
       output.addAll(await bleSerial.availableChameleons(onlyDFU));
@@ -45,7 +60,7 @@ class AndroidSerial extends AbstractSerial {
 
   @override
   Future<bool> connectSpecificDevice(dynamic devicePort) async {
-    if (devicePort.contains(":")) {
+    if (devicePort.toString().contains(":")) {
       return await bleSerial.connectSpecificDevice(devicePort);
     } else {
       return await mobileSerial.connectSpecificDevice(devicePort);

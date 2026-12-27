@@ -12,10 +12,40 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeSerial extends AbstractSerial {
-  FakeSerial() : super(log: Logger(level: Level.off));
+  FakeSerial({
+    this.bleSupported = false,
+    this.usbSupported = true,
+    this.bluetoothOff = false,
+    this.enableResult = false,
+  }) : super(log: Logger(level: Level.off));
+
+  final bool bleSupported;
+  final bool usbSupported;
+  bool bluetoothOff;
+  final bool enableResult;
+  int enableRequests = 0;
 
   List<Chameleon> devices = [];
   dynamic connectedPort;
+
+  @override
+  bool get supportsBle => bleSupported;
+
+  @override
+  bool get supportsUsb => usbSupported;
+
+  @override
+  bool get isBluetoothOff => bluetoothOff;
+
+  @override
+  Future<bool> requestEnableBluetooth() async {
+    enableRequests++;
+    if (enableResult) {
+      bluetoothOff = false;
+      notifyConnectionStateChanged();
+    }
+    return enableResult;
+  }
 
   @override
   bool isManualConnectionSupported() => true;
@@ -128,6 +158,106 @@ void main() {
         matching: find.text('Connect manually'),
       ),
       findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'shows bluetooth-off prompt without blocking USB devices when BLE and USB are both supported',
+    (tester) async {
+      final serial = FakeSerial(
+        bleSupported: true,
+        usbSupported: true,
+        bluetoothOff: true,
+        enableResult: true,
+      )..devices = [
+          const Chameleon(
+            port: '/dev/bus/usb/001/002',
+            device: ChameleonDevice.ultra,
+            type: ConnectionType.usb,
+            dfu: false,
+          ),
+        ];
+      final state = await _state(serial);
+      serial.connectionStateCallback = state.onConnectorStateChanged;
+      await _pump(tester, state);
+
+      // Must not show "Connecting..." when Bluetooth is off.
+      expect(find.text('Connecting…'), findsNothing);
+      expect(find.text('Bluetooth is turned off'), findsNWidgets(2));
+      expect(
+        find.text('Turn on Bluetooth to scan BLE devices, or connect via USB.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('connect_enable_bluetooth_button')),
+        findsOneWidget,
+      );
+
+      // USB device must still be listed and connectable.
+      final usbTile = find.byKey(
+        const ValueKey('connect_device_/dev/bus/usb/001/002'),
+      );
+      expect(usbTile, findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('connect_enable_bluetooth_button')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(serial.enableRequests, 1);
+      expect(
+        find.byKey(const ValueKey('connect_bluetooth_off_banner')),
+        findsNothing,
+      );
+
+      await tester.tap(usbTile);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(serial.connectedPort, '/dev/bus/usb/001/002');
+    },
+  );
+
+  testWidgets(
+    'does not show Connecting when bluetooth is off even if pendingConnection is true',
+    (tester) async {
+      final serial = FakeSerial(
+        bleSupported: true,
+        usbSupported: true,
+        bluetoothOff: true,
+      )..pendingConnection = true;
+      final state = await _state(serial);
+      await _pump(tester, state);
+
+      expect(find.text('Connecting…'), findsNothing);
+      expect(find.text('Bluetooth is turned off'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets('shows BLE-only hint when USB is unsupported', (tester) async {
+    final serial = FakeSerial(
+      bleSupported: true,
+      usbSupported: false,
+      bluetoothOff: true,
+    );
+    final state = await _state(serial);
+    await _pump(tester, state);
+
+    expect(
+      find.text('Turn on Bluetooth to connect to your device.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('does not show bluetooth-off banner on USB-only platforms', (
+    tester,
+  ) async {
+    final serial = FakeSerial(bleSupported: false, usbSupported: true);
+    final state = await _state(serial);
+    await _pump(tester, state);
+
+    expect(
+      find.byKey(const ValueKey('connect_bluetooth_off_banner')),
+      findsNothing,
     );
   });
 }

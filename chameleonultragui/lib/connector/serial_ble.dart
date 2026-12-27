@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:chameleonultragui/connector/serial_abstract.dart';
 import 'package:chameleonultragui/helpers/general.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 // Regular
 Uuid nrfUUID = Uuid.parse("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
@@ -17,18 +18,87 @@ Uuid dfuControl = Uuid.parse("8EC90001-F315-4F60-9FB8-838830DAEA50");
 Uuid dfuFirmware = Uuid.parse("8EC90002-F315-4F60-9FB8-838830DAEA50");
 
 class BLESerial extends AbstractSerial {
+  static const MethodChannel _bluetoothChannel = MethodChannel(
+    'io.chameleon.ultra/bluetooth',
+  );
+
   FlutterReactiveBle flutterReactiveBle = FlutterReactiveBle();
   QualifiedCharacteristic? txCharacteristic;
   QualifiedCharacteristic? rxCharacteristic;
   QualifiedCharacteristic? firmwareCharacteristic;
   Stream<List<int>>? receivedDataStream;
   StreamSubscription<ConnectionStateUpdate>? connection;
+  StreamSubscription<BleStatus>? _statusSubscription;
+  BleStatus _bleAdapterStatus = BleStatus.unknown;
   Map<String, Chameleon> chameleonMap = {};
   bool inSearch = false;
 
-  BLESerial({required super.log});
+  BLESerial({required super.log}) {
+    try {
+      _bleAdapterStatus = flutterReactiveBle.status;
+      _statusSubscription = flutterReactiveBle.statusStream.listen((status) {
+        if (_bleAdapterStatus != status) {
+          _bleAdapterStatus = status;
+          notifyConnectionStateChanged();
+        }
+      }, onError: (_) {});
+    } catch (_) {}
+  }
+
+  @override
+  bool get supportsBle => true;
+
+  Future<void> dispose() async {
+    await _statusSubscription?.cancel();
+    _statusSubscription = null;
+  }
+
+  @override
+  bool get supportsUsb => false;
+
+  @override
+  bool get isBluetoothOff {
+    try {
+      final status = flutterReactiveBle.status;
+      if (status != BleStatus.unknown) {
+        _bleAdapterStatus = status;
+      }
+    } catch (_) {}
+    return _bleAdapterStatus == BleStatus.poweredOff;
+  }
+
+  @override
+  Future<bool> requestEnableBluetooth() async {
+    try {
+      if (Platform.isAndroid) {
+        final enabled = await _bluetoothChannel.invokeMethod<bool>(
+          'requestEnableBluetooth',
+        );
+        if (enabled == true) {
+          _bleAdapterStatus = BleStatus.ready;
+          notifyConnectionStateChanged();
+          return true;
+        }
+        return false;
+      }
+      if (Platform.isMacOS) {
+        final uri = Uri.parse(
+          'x-apple.systempreferences:com.apple.BluetoothSettings',
+        );
+        if (await canLaunchUrl(uri)) {
+          return await launchUrl(uri);
+        }
+      }
+    } catch (e) {
+      log.w('Failed to request enabling Bluetooth: $e');
+    }
+    return false;
+  }
 
   Future<List> availableDevices() async {
+    if (isBluetoothOff) {
+      return [];
+    }
     if (inSearch) {
       log.w("Multiple searches in one time not allowed! FIXME");
       return [];
@@ -39,7 +109,8 @@ class BLESerial extends AbstractSerial {
 
     Completer<List<DiscoveredDevice>> completer =
         Completer<List<DiscoveredDevice>>();
-    StreamSubscription<DiscoveredDevice> subscription;
+    StreamSubscription<DiscoveredDevice>? subscription;
+    Timer? scanTimer;
 
     inSearch = true;
     subscription = flutterReactiveBle.scanForDevices(
@@ -56,21 +127,21 @@ class BLESerial extends AbstractSerial {
       }
     }, onError: (e) {
       log.e("Got BLE search error: $e");
+      scanTimer?.cancel();
+      subscription?.cancel();
       inSearch = false;
-      if (Platform.isIOS) {
-        throw (e); // BLE is primary there, throw exception
-      } else {
-        completer.complete([]); // Other platforms: we don't care
+      if (!completer.isCompleted) {
+        completer.complete([]);
       }
     });
 
-    Timer(const Duration(seconds: 2), () {
-      subscription.cancel();
+    scanTimer = Timer(const Duration(seconds: 2), () {
+      subscription?.cancel();
       inSearch = false;
-      try {
+      if (!completer.isCompleted) {
         completer.complete(foundDevices);
         log.d('Found BLE devices: ${foundDevices.length}');
-      } catch (_) {}
+      }
     });
 
     return completer.future;
@@ -138,9 +209,14 @@ class BLESerial extends AbstractSerial {
   }
 
   Future<bool> connectSpecificInternal(dynamic devicePort) async {
+    final target = chameleonMap[devicePort];
+    if (target == null || isBluetoothOff) {
+      return false;
+    }
+
     Completer<bool> completer = Completer<bool>();
     List<Uuid> services = [nrfUUID, uartRX, uartTX];
-    if (chameleonMap[devicePort]!.dfu) {
+    if (target.dfu) {
       services = [dfuUUID, dfuControl, dfuFirmware];
     }
 
@@ -155,7 +231,7 @@ class BLESerial extends AbstractSerial {
         .listen((connectionState) async {
       log.w(connectionState);
       if (connectionState.connectionState == DeviceConnectionState.connected) {
-        if (chameleonMap[devicePort]!.dfu) {
+        if (target.dfu) {
           connected = true;
           pendingConnection = false;
           txCharacteristic = QualifiedCharacteristic(
@@ -189,11 +265,13 @@ class BLESerial extends AbstractSerial {
               deviceId: connectionState.deviceId);
 
           portName = devicePort;
-          device = chameleonMap[devicePort]!.device;
+          device = target.device;
           activeDevicePort = devicePort;
 
           isDFU = true;
-          completer.complete(true);
+          if (!completer.isCompleted) {
+            completer.complete(true);
+          }
         } else {
           txCharacteristic = QualifiedCharacteristic(
               serviceId: nrfUUID,
@@ -238,29 +316,33 @@ class BLESerial extends AbstractSerial {
 
             connected = true;
             portName = devicePort;
-            device = chameleonMap[devicePort]!.device;
+            device = target.device;
             activeDevicePort = devicePort;
 
             connectionType = ConnectionType.ble;
             isDFU = false;
 
-            completer.complete(true);
+            if (!completer.isCompleted) {
+              completer.complete(true);
+            }
           } catch (_) {
-            try {
+            if (!completer.isCompleted) {
               completer.complete(false);
-            } catch (_) {}
+            }
           }
         }
       } else if (connectionState.connectionState ==
           DeviceConnectionState.disconnected) {
         await performDisconnect();
-        try {
+        if (!completer.isCompleted) {
           completer.complete(false);
-        } catch (_) {}
+        }
       }
     }, onError: (Object error) {
       log.e(error);
-      completer.complete(false);
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
     });
 
     return completer.future;

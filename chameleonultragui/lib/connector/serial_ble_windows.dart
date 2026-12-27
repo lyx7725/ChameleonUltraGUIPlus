@@ -9,6 +9,7 @@ import 'package:chameleonultragui/helpers/ble_pairing.dart';
 import 'package:chameleonultragui/helpers/ble_status.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 final Guid _nrfService = Guid("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
 final Guid _uartRx = Guid("6E400002-B5A3-F393-E0A9-E50E24DCCA9E");
@@ -57,9 +58,51 @@ class WindowsBLESerial extends AbstractSerial {
   bool _deviceSeen = false;
   bool _loggedDirectWait = false;
   Completer<void>? _deviceSeenCompleter;
+  StreamSubscription<BluetoothAdapterState>? _adapterSubscription;
+  BluetoothAdapterState _adapterState = BluetoothAdapterState.unknown;
 
   WindowsBLESerial({required super.log}) {
     BleTrace.setMode(mode);
+    try {
+      _adapterState = FlutterBluePlus.adapterStateNow;
+      _adapterSubscription = FlutterBluePlus.adapterState.listen((state) {
+        if (_adapterState == state) {
+          return;
+        }
+        _adapterState = state;
+        _trace('adapter.state', 'state=${state.name}');
+        if (state == BluetoothAdapterState.off) {
+          pendingConnection = false;
+          _deviceSeen = false;
+          if (!connected) {
+            BleStatus.waiting();
+          }
+        }
+        notifyConnectionStateChanged();
+      }, onError: (_) {});
+    } catch (_) {}
+  }
+
+  @override
+  bool get supportsBle => true;
+
+  @override
+  bool get supportsUsb => false;
+
+  @override
+  bool get isBluetoothOff => _adapterState == BluetoothAdapterState.off;
+
+  @override
+  Future<bool> requestEnableBluetooth() async {
+    try {
+      final uri = Uri.parse('ms-settings:bluetooth');
+      if (await canLaunchUrl(uri)) {
+        return await launchUrl(uri);
+      }
+    } catch (e) {
+      _trace('adapter.enable_error', '$e');
+    }
+    return false;
   }
 
   String get mode => 'robust';
@@ -98,7 +141,7 @@ class WindowsBLESerial extends AbstractSerial {
   @override
   Future<List<Chameleon>> availableChameleons(bool onlyDFU) async {
     // BLE DFU is not implemented; USB remains available for flashing.
-    if (onlyDFU || connected || inSearch) {
+    if (onlyDFU || connected || inSearch || isBluetoothOff) {
       return [];
     }
 
@@ -230,6 +273,8 @@ class WindowsBLESerial extends AbstractSerial {
 
   Future<void> shutdown() async {
     _usbSuspended = true;
+    await _adapterSubscription?.cancel();
+    _adapterSubscription = null;
     await _suspendWatching();
     await performDisconnect();
   }
@@ -266,6 +311,7 @@ class WindowsBLESerial extends AbstractSerial {
       while (_watch.desired) {
         if (connected ||
             _usbSuspended ||
+            isBluetoothOff ||
             _reconnecting ||
             (isOtherBusy?.call() ?? false)) {
           await Future<void>.delayed(const Duration(milliseconds: 500));

@@ -7,10 +7,12 @@ class ConnectionStatus extends StatelessWidget {
     super.key,
     required this.connected,
     required this.connecting,
+    this.bluetoothOff = false,
   });
 
   final bool connected;
   final bool connecting;
+  final bool bluetoothOff;
 
   String _label(AppLocalizations localizations, BlePhase phase) {
     if (connected) {
@@ -28,9 +30,13 @@ class ConnectionStatus extends StatelessWidget {
       case BlePhase.waiting:
         break;
     }
-    return connecting
-        ? localizations.status_connecting
-        : localizations.status_waiting_for_device;
+    if (connecting) {
+      return localizations.status_connecting;
+    }
+    if (bluetoothOff) {
+      return localizations.status_bluetooth_off;
+    }
+    return localizations.status_waiting_for_device;
   }
 
   @override
@@ -39,14 +45,25 @@ class ConnectionStatus extends StatelessWidget {
       valueListenable: BleStatus.phase,
       builder: (context, phase, _) {
         final localizations = AppLocalizations.of(context)!;
+        final showBluetoothOffIcon =
+            !connected &&
+            !connecting &&
+            phase == BlePhase.waiting &&
+            bluetoothOff;
         return Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const SizedBox(
+              SizedBox(
                 width: 44,
                 height: 44,
-                child: CircularProgressIndicator(strokeWidth: 3),
+                child: showBluetoothOffIcon
+                    ? Icon(
+                        Icons.bluetooth_disabled,
+                        size: 38,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      )
+                    : const CircularProgressIndicator(strokeWidth: 3),
               ),
               const SizedBox(height: 18),
               Text(

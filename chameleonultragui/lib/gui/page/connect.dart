@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:chameleonultragui/bridge/chameleon.dart';
 import 'package:chameleonultragui/connector/serial_abstract.dart';
@@ -35,6 +36,8 @@ class _ConnectPageState extends State<ConnectPage> {
   bool _scanInProgress = false;
   bool _connectionInProgress = false;
   bool _showedPermissionsSnackbar = false;
+  bool _autoRequestedBluetoothEnable = false;
+  bool _wasBluetoothOff = false;
   dynamic _lastAutoConnectAttemptPort;
 
   ChameleonGUIState get _appState =>
@@ -92,7 +95,10 @@ class _ConnectPageState extends State<ConnectPage> {
     }
 
     final androidSerial = appState.connector as AndroidSerial;
-    final shouldShow = devices.isEmpty && !androidSerial.hasAllPermissions;
+    final shouldShow =
+        devices.isEmpty &&
+        !androidSerial.isBluetoothOff &&
+        !androidSerial.hasAllPermissions;
     if (!shouldShow) {
       _showedPermissionsSnackbar = false;
       return;
@@ -364,6 +370,67 @@ class _ConnectPageState extends State<ConnectPage> {
     );
   }
 
+  Future<void> _requestEnableBluetooth(ChameleonGUIState appState) async {
+    final enabled = await appState.connector!.requestEnableBluetooth();
+    if (enabled && mounted) {
+      await _scanNow();
+    }
+  }
+
+  Widget _buildBluetoothOffBanner(
+    BuildContext context,
+    ChameleonGUIState appState,
+    AppLocalizations localizations,
+  ) {
+    final connector = appState.connector!;
+    final colorScheme = Theme.of(context).colorScheme;
+    final hint = connector.supportsUsb
+        ? localizations.bluetooth_off_usb_hint
+        : localizations.bluetooth_off_hint;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Card(
+        key: const ValueKey('connect_bluetooth_off_banner'),
+        margin: EdgeInsets.zero,
+        color: colorScheme.surfaceContainerHighest,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Icon(Icons.bluetooth_disabled, color: colorScheme.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      localizations.status_bluetooth_off,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      hint,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                key: const ValueKey('connect_enable_bluetooth_button'),
+                onPressed: () => unawaited(_requestEnableBluetooth(appState)),
+                child: Text(localizations.turn_on_bluetooth),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = context.watch<ChameleonGUIState>();
@@ -376,8 +443,34 @@ class _ConnectPageState extends State<ConnectPage> {
       );
     }
 
+    final connector = appState.connector!;
+    final bluetoothOff = connector.supportsBle && connector.isBluetoothOff;
+    if (_wasBluetoothOff && !bluetoothOff) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_scanNow());
+        }
+      });
+    }
+    _wasBluetoothOff = bluetoothOff;
+
+    if (Platform.isAndroid &&
+        _initialScanCompleted &&
+        bluetoothOff &&
+        !connector.connected &&
+        !_connectionInProgress &&
+        _devices.isEmpty &&
+        !_autoRequestedBluetoothEnable) {
+      _autoRequestedBluetoothEnable = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_requestEnableBluetooth(appState));
+        }
+      });
+    }
+
     final connecting =
-        appState.connector!.pendingConnection || _connectionInProgress;
+        (connector.pendingConnection && !bluetoothOff) || _connectionInProgress;
 
     return Scaffold(
       appBar: AppBar(title: Text(localizations.connect)),
@@ -387,17 +480,20 @@ class _ConnectPageState extends State<ConnectPage> {
           SizedBox(
             height: 132,
             child: ConnectionStatus(
-              connected: appState.connector!.connected,
+              connected: connector.connected,
               connecting: connecting,
+              bluetoothOff: bluetoothOff,
             ),
           ),
           const Divider(height: 1),
+          if (bluetoothOff && !connector.connected)
+            _buildBluetoothOffBanner(context, appState, localizations),
           Expanded(
             child: (_scanInProgress && !_initialScanCompleted)
                 ? const Center(child: CircularProgressIndicator())
                 : _buildDeviceList(localizations),
           ),
-          if (appState.connector!.isManualConnectionSupported())
+          if (connector.isManualConnectionSupported())
             SafeArea(
               top: false,
               child: Align(

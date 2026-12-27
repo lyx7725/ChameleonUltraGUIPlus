@@ -350,6 +350,18 @@ class WindowsSerial extends AbstractSerial {
   bool get isDFU => bleSerial.isDFU || nativeSerial.isDFU;
 
   @override
+  bool get supportsBle => true;
+
+  @override
+  bool get supportsUsb => true;
+
+  @override
+  bool get isBluetoothOff => bleSerial.isBluetoothOff;
+
+  @override
+  Future<bool> requestEnableBluetooth() => bleSerial.requestEnableBluetooth();
+
+  @override
   bool get pendingConnection =>
       bleSerial.pendingConnection || nativeSerial.pendingConnection;
 

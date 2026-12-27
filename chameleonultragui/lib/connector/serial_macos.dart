@@ -27,18 +27,32 @@ class MacOSSerial extends AbstractSerial {
   }
 
   @override
+  bool get supportsBle => true;
+
+  @override
+  bool get supportsUsb => true;
+
+  @override
+  bool get isBluetoothOff => bleSerial.isBluetoothOff;
+
+  @override
+  Future<bool> requestEnableBluetooth() => bleSerial.requestEnableBluetooth();
+
+  @override
   Future<List<Chameleon>> availableChameleons(bool onlyDFU) async {
     List<Chameleon> output = [];
 
     output.addAll(await nativeSerial.availableChameleons(onlyDFU));
-    output.addAll(await bleSerial.availableChameleons(onlyDFU));
+    if (!bleSerial.isBluetoothOff) {
+      output.addAll(await bleSerial.availableChameleons(onlyDFU));
+    }
 
     return output;
   }
 
   @override
   Future<bool> connectSpecificDevice(dynamic devicePort) async {
-    if (devicePort.contains("/dev")) {
+    if (devicePort.toString().contains("/dev")) {
       return await nativeSerial.connectSpecificDevice(devicePort);
     } else {
       return await bleSerial.connectSpecificDevice(devicePort);
