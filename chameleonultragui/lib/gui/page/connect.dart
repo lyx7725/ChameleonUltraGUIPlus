@@ -489,9 +489,7 @@ class _ConnectPageState extends State<ConnectPage> {
           if (bluetoothOff && !connector.connected)
             _buildBluetoothOffBanner(context, appState, localizations),
           Expanded(
-            child: (_scanInProgress && !_initialScanCompleted)
-                ? const Center(child: CircularProgressIndicator())
-                : _buildDeviceList(localizations),
+            child: _buildDeviceList(localizations),
           ),
           if (connector.isManualConnectionSupported())
             SafeArea(

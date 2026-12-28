@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:chameleonultragui/connector/serial_abstract.dart';
@@ -50,8 +51,15 @@ class FakeSerial extends AbstractSerial {
   @override
   bool isManualConnectionSupported() => true;
 
+  Completer<List<Chameleon>>? pendingScan;
+
   @override
-  Future<List<Chameleon>> availableChameleons(bool onlyDFU) async => devices;
+  Future<List<Chameleon>> availableChameleons(bool onlyDFU) async {
+    if (pendingScan != null) {
+      return pendingScan!.future;
+    }
+    return devices;
+  }
 
   @override
   Future<bool> connectSpecificDevice(dynamic devicePort) async {
@@ -259,5 +267,32 @@ void main() {
       find.byKey(const ValueKey('connect_bluetooth_off_banner')),
       findsNothing,
     );
+  });
+
+  testWidgets('shows at most one spinner during initial scan', (tester) async {
+    final scanCompleter = Completer<List<Chameleon>>();
+    final serial = FakeSerial(bleSupported: true, usbSupported: true)
+      ..pendingScan = scanCompleter;
+    final state = await _state(serial);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const ConnectPage(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    scanCompleter.complete(const []);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 }
