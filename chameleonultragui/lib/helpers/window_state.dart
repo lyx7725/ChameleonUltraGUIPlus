@@ -363,7 +363,7 @@ class WindowStateKeeper {
   }
 }
 
-/// Hides the runner window. Used by the headless BLE stress harness.
+/// Hides the runner window.
 void hideApplicationWindow() {
   if (!Platform.isWindows) {
     return;
